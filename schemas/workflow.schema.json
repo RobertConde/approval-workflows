@@ -1,0 +1,261 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Workflow",
+  "type": "object",
+  "required": [
+    "id",
+    "steps"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Step"
+      }
+    },
+    "summary": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/SummaryField"
+      }
+    }
+  },
+  "definitions": {
+    "CaptureField": {
+      "type": "object",
+      "required": [
+        "as",
+        "id"
+      ],
+      "properties": {
+        "as": {
+          "description": "Workflow variable name to store the captured value in.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Question/block ID in the Formbricks response.",
+          "type": "string"
+        }
+      }
+    },
+    "EmailAddressed": {
+      "type": "object",
+      "required": [
+        "to"
+      ],
+      "properties": {
+        "cc": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/EmailRecipient"
+          }
+        },
+        "to": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/EmailRecipient"
+          }
+        }
+      }
+    },
+    "EmailRecipient": {
+      "description": "An email recipient — either a literal address or a workflow variable reference.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "var"
+          ],
+          "properties": {
+            "var": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "EmailTemplate": {
+      "type": "object",
+      "required": [
+        "file"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "vars": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/TemplateVar"
+          }
+        }
+      }
+    },
+    "FillInField": {
+      "type": "object",
+      "required": [
+        "id",
+        "var"
+      ],
+      "properties": {
+        "id": {
+          "description": "Question/hidden-field ID in Formbricks.",
+          "type": "string"
+        },
+        "var": {
+          "description": "Workflow variable whose value to use.",
+          "type": "string"
+        }
+      }
+    },
+    "Step": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "from",
+            "type"
+          ],
+          "properties": {
+            "capture": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/CaptureField"
+              }
+            },
+            "from": {
+              "description": "Survey ID this step is waiting for.",
+              "type": "string"
+            },
+            "run-id-field": {
+              "description": "Hidden field ID whose value is the run UUID (for non-first steps).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "formbricks-submission"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "as",
+            "from",
+            "type"
+          ],
+          "properties": {
+            "as": {
+              "description": "Workflow variable name to store the generated URL in.",
+              "type": "string"
+            },
+            "fill-in": {
+              "description": "Visible pre-filled fields.",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FillInField"
+              }
+            },
+            "from": {
+              "description": "Survey ID to generate a link for.",
+              "type": "string"
+            },
+            "hidden": {
+              "description": "Hidden fields (not shown to the user).",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FillInField"
+              }
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "formbricks-prefilled-link"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "addressed",
+            "template",
+            "type"
+          ],
+          "properties": {
+            "addressed": {
+              "$ref": "#/definitions/EmailAddressed"
+            },
+            "template": {
+              "$ref": "#/definitions/EmailTemplate"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "send-email"
+              ]
+            }
+          }
+        }
+      ],
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "SummaryField": {
+      "type": "object",
+      "required": [
+        "label",
+        "var"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "var": {
+          "type": "string"
+        }
+      }
+    },
+    "TemplateVar": {
+      "type": "object",
+      "required": [
+        "id",
+        "var"
+      ],
+      "properties": {
+        "id": {
+          "description": "Variable name as used in the template (e.g. `{{ student_name }}`).",
+          "type": "string"
+        },
+        "var": {
+          "description": "Workflow variable to source the value from.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}

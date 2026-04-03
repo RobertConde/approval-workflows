@@ -1,0 +1,23 @@
+server:
+  host: "0.0.0.0"
+  port: 8080
+
+database:
+  url: "postgres://postgres:postgres@postgres:5432/approval_workflows"
+
+smtp:
+  host: mailpit
+  port: 1025
+  username: ""
+  password: ""
+  from: "CPE Office <cpe@eng.ufl.edu>"
+  tls: false  # set to true for production SMTP (port 587 with STARTTLS)
+
+formbricks:
+  api_key: "fb_api_..."
+  # Links are opened in a browser, so use the publicly accessible URL.
+  base_url: "http://localhost:3000"
+  # Copy from: Formbricks → Settings → Webhooks → (your webhook) → Signing Secret
+  webhook_secret: "whsec_..."
+
+workflows_dir: "/workflows"

@@ -1,0 +1,95 @@
+services:
+
+  # ── Our PostgreSQL ──────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: approval_workflows
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d   # auto-applied on first boot
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Approval Workflows server ───────────────────────────────────────────────
+  approval-workflows:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./workflows:/workflows:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ── Formbricks PostgreSQL (uses pgvector) ───────────────────────────────────
+  formbricks-postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: formbricks
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - formbricks_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Formbricks Redis (Valkey) ───────────────────────────────────────────────
+  formbricks-redis:
+    image: valkey/valkey:8-alpine
+    volumes:
+      - formbricks_redis_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Formbricks ──────────────────────────────────────────────────────────────
+  formbricks:
+    image: formbricks/formbricks:latest
+    ports:
+      - "3000:3000"
+    environment:
+      # Public-facing URL (used in links sent to users).
+      WEBAPP_URL: http://localhost:3000
+      NEXTAUTH_URL: http://localhost:3000
+      DATABASE_URL: postgresql://postgres:postgres@formbricks-postgres:5432/formbricks
+      REDIS_URL: redis://formbricks-redis:6379
+      # Generate each with: openssl rand -hex 32
+      NEXTAUTH_SECRET: REPLACE_ME
+      ENCRYPTION_KEY: REPLACE_ME
+      CRON_SECRET: REPLACE_ME
+      # Allow webhooks to internal Docker network addresses (our server).
+      DANGEROUSLY_ALLOW_WEBHOOK_INTERNAL_URLS: "1"
+      # Email via Mailpit.
+      MAIL_FROM: noreply@formbricks.local
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_SECURE_ENABLED: "0"
+    depends_on:
+      formbricks-postgres:
+        condition: service_healthy
+      formbricks-redis:
+        condition: service_healthy
+
+  # ── Mailpit (local SMTP + web UI) ───────────────────────────────────────────
+  mailpit:
+    image: axllent/mailpit
+    ports:
+      - "8025:8025"   # Web UI  →  http://localhost:8025
+      - "1025:1025"   # SMTP
+
+volumes:
+  postgres_data:
+  formbricks_postgres_data:
+  formbricks_redis_data:

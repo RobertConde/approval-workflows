@@ -1,0 +1,264 @@
+type: approval-workflow
+id: cpe-internship
+
+summary:
+  - var: student-name
+    label: Student Name
+  - var: student-id
+    label: UFID
+  - var: company-name
+    label: Company
+  - var: internship-title
+    label: Position
+
+steps:
+
+  # ── 1. Student submits initial request ──────────────────────────────────────
+  - id: student-request
+    name: Student Request
+    type: formbricks-submission
+    from: <STUDENT-REQUEST-SURVEY-ID>
+    capture:
+      - id: <block-id>
+        as: student-name
+      - id: <block-id>
+        as: student-email
+      - id: <block-id>
+        as: student-id
+      - id: <block-id>
+        as: advisor-name
+      - id: <block-id>
+        as: advisor-email
+      - id: <block-id>
+        as: company-name
+      - id: <block-id>
+        as: company-email
+      - id: <block-id>
+        as: supervisor-name
+      - id: <block-id>
+        as: internship-title
+      - id: <block-id>
+        as: internship-start
+      - id: <block-id>
+        as: internship-end
+      - id: <block-id>
+        as: credit-hours
+
+  # ── 2. Generate company verification link ───────────────────────────────────
+  # The link pre-fills supervisor/position info so the company only needs to
+  # verify details and sign off. The hidden _run_id ties the submission back
+  # to this workflow run.
+  - id: create-company-link
+    name: Create Company Verification Link
+    type: formbricks-prefilled-link
+    from: <COMPANY-SURVEY-ID>
+    as: company-survey-link
+    fill-in:
+      - id: <block-id>
+        var: supervisor-name
+      - id: <block-id>
+        var: internship-title
+      - id: <block-id>
+        var: internship-start
+      - id: <block-id>
+        var: internship-end
+    hidden:
+      - id: <company-run-id-field>
+        var: _run_id
+      - id: <block-id>
+        var: student-name
+      - id: <block-id>
+        var: company-name
+
+  # ── 3. Email company supervisor ─────────────────────────────────────────────
+  - id: email-company
+    name: Email Company Supervisor
+    type: send-email
+    addressed:
+      to:
+        - var: company-email
+      cc:
+        - cpe@eng.ufl.edu
+        - var: student-email
+    template:
+      file: templates/company-verification.html
+      vars:
+        - id: supervisor_name
+          var: supervisor-name
+        - id: student_name
+          var: student-name
+        - id: company_name
+          var: company-name
+        - id: internship_title
+          var: internship-title
+        - id: survey_link
+          var: company-survey-link
+
+  # ── 4. Wait for company to fill out verification form ───────────────────────
+  - id: company-verification
+    name: Company Verification
+    type: formbricks-submission
+    from: <COMPANY-SURVEY-ID>
+    run-id-field: <company-run-id-field>
+    capture:
+      - id: <block-id>
+        as: company-verified
+      - id: <block-id>
+        as: company-address
+
+  # ── 5. Generate CPE coordinator (approver) review link ──────────────────────
+  - id: create-approver-link
+    name: Create Approver Review Link
+    type: formbricks-prefilled-link
+    from: <APPROVER-SURVEY-ID>
+    as: approver-survey-link
+    fill-in:
+      - id: <block-id>
+        var: student-name
+      - id: <block-id>
+        var: student-id
+      - id: <block-id>
+        var: company-name
+      - id: <block-id>
+        var: internship-title
+      - id: <block-id>
+        var: internship-start
+      - id: <block-id>
+        var: internship-end
+      - id: <block-id>
+        var: credit-hours
+    hidden:
+      - id: <approver-run-id-field>
+        var: _run_id
+
+  # ── 6. Email CPE coordinator ────────────────────────────────────────────────
+  - id: email-approver
+    name: Email CPE Coordinator
+    type: send-email
+    addressed:
+      to:
+        - cpe@eng.ufl.edu
+    template:
+      file: templates/approver-review.html
+      vars:
+        - id: student_name
+          var: student-name
+        - id: student_id
+          var: student-id
+        - id: company_name
+          var: company-name
+        - id: internship_title
+          var: internship-title
+        - id: internship_start
+          var: internship-start
+        - id: internship_end
+          var: internship-end
+        - id: credit_hours
+          var: credit-hours
+        - id: survey_link
+          var: approver-survey-link
+
+  # ── 7. Wait for CPE coordinator approval ────────────────────────────────────
+  - id: approver-review
+    name: CPE Coordinator Approval
+    type: formbricks-submission
+    from: <APPROVER-SURVEY-ID>
+    run-id-field: <approver-run-id-field>
+    capture:
+      - id: <block-id>
+        as: approval-status
+      - id: <block-id>
+        as: approver-comments
+
+  # ── 8. Generate faculty advisor approval link ────────────────────────────────
+  - id: create-advisor-link
+    name: Create Advisor Approval Link
+    type: formbricks-prefilled-link
+    from: <ADVISOR-SURVEY-ID>
+    as: advisor-survey-link
+    fill-in:
+      - id: <block-id>
+        var: student-name
+      - id: <block-id>
+        var: company-name
+      - id: <block-id>
+        var: internship-title
+      - id: <block-id>
+        var: internship-start
+      - id: <block-id>
+        var: internship-end
+      - id: <block-id>
+        var: credit-hours
+    hidden:
+      - id: <advisor-run-id-field>
+        var: _run_id
+      - id: <block-id>
+        var: student-name
+
+  # ── 9. Email faculty advisor ─────────────────────────────────────────────────
+  - id: email-advisor
+    name: Email Faculty Advisor
+    type: send-email
+    addressed:
+      to:
+        - var: advisor-email
+      cc:
+        - cpe@eng.ufl.edu
+    template:
+      file: templates/advisor-approval.html
+      vars:
+        - id: advisor_name
+          var: advisor-name
+        - id: student_name
+          var: student-name
+        - id: company_name
+          var: company-name
+        - id: internship_title
+          var: internship-title
+        - id: survey_link
+          var: advisor-survey-link
+
+  # ── 10. Wait for faculty advisor approval ────────────────────────────────────
+  - id: advisor-approval
+    name: Faculty Advisor Approval
+    type: formbricks-submission
+    from: <ADVISOR-SURVEY-ID>
+    run-id-field: <advisor-run-id-field>
+    capture:
+      - id: <block-id>
+        as: advisor-approval-status
+      - id: <block-id>
+        as: advisor-comments
+
+  # ── 11. Confirmation email to all parties ────────────────────────────────────
+  - id: confirmation-email
+    name: Send Confirmation to All
+    type: send-email
+    addressed:
+      to:
+        - var: student-email
+      cc:
+        - var: company-email
+        - var: advisor-email
+        - cpe@eng.ufl.edu
+    template:
+      file: templates/confirmation.html
+      vars:
+        - id: student_name
+          var: student-name
+        - id: student_id
+          var: student-id
+        - id: company_name
+          var: company-name
+        - id: internship_title
+          var: internship-title
+        - id: internship_start
+          var: internship-start
+        - id: internship_end
+          var: internship-end
+        - id: credit_hours
+          var: credit-hours
+        - id: approver_comments
+          var: approver-comments
+        - id: advisor_comments
+          var: advisor-comments

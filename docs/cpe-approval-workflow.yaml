@@ -1,0 +1,38 @@
+type: approval-workflow
+id: cpe-internship
+
+steps:
+- id: student-request
+  name: Student request
+  type: formbricks-submission
+  from: <survey-id>
+  capture:
+  - id: <block-id>
+    as: student-name
+  - id: <block-id>
+    as: student-email
+  ...
+- id: create-company-verfication-link
+  name: Create Company Verification Link
+  type: formbricks-prefilled-link
+  from: <survey-id>
+  as: company-survey-link
+  fill-in:
+  - id: <block-id>
+    var: student-name
+  ...
+- id: email-company
+  name: Email Company
+  type: send-email
+  addressed:
+    to:
+    - var: company-email
+    cc:
+    - cpe@eng.ufl.edu
+    - var: student-email
+  template:
+    file: "templates/cpe-internship.html"
+    vars:
+    - id: ...
+      var: student-name
+...
