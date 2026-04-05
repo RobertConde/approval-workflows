@@ -39,14 +39,15 @@ use tokio::net::TcpListener;
 /// Docker bridge network shared by all Formbricks-stack containers.
 const SHARED_NET: &str = "fb-live-test";
 
-// ── Formbricks API key seed ───────────────────────────────────────────────────
+// ── Formbricks API key constants ──────────────────────────────────────────────
 
-/// The `secret` portion of the v2 API key (everything after `fbk_`).
-/// Must match `[A-Za-z0-9_-]+` — Formbricks validates this on every request.
-const API_KEY_SECRET: &str = "testIntegrationSecretForFbkKey01";
+/// Secret used for the v2 API key format (`fbk_<secret>`).
+/// Formbricks added v2 keys in October 2025 (lookupHash + bcrypt).
+const V2_API_KEY_SECRET: &str = "testIntegrationSecretForFbkKey01";
+const V2_API_KEY: &str = "fbk_testIntegrationSecretForFbkKey01";
 
-/// Full value sent in the `x-api-key` request header.
-const API_KEY: &str = "fbk_testIntegrationSecretForFbkKey01";
+/// Raw key used for the legacy format (SHA-256 stored as hashedKey, no prefix).
+const LEGACY_API_KEY: &str = "live_test_api_key_legacy_fmt_01";
 
 /// Seeded row IDs — cuid2-compatible (starts with a lowercase letter,
 /// all lowercase alphanumeric, 24 chars).
@@ -62,42 +63,103 @@ const RUN_ID_FIELD: &str = "hidden_run_id";
 
 // ── Seed helpers ──────────────────────────────────────────────────────────────
 
+fn sha256_hex(input: &str) -> String {
+    Sha256::digest(input.as_bytes())
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
+}
+
+async fn column_exists(pool: &PgPool, table: &str, column: &str) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM information_schema.columns \
+         WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2",
+    )
+    .bind(table)
+    .bind(column)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0)
+        > 0
+}
+
 /// Inserts the minimum rows into the already-migrated Formbricks database so
-/// that `API_KEY` is accepted by the management API.
+/// that the returned API key is accepted by the management API.
+///
+/// Automatically adapts to three schema generations found across Formbricks
+/// Docker releases:
+///
+/// | Era              | `ApiKey` link     | Key format     |
+/// |------------------|-------------------|----------------|
+/// | pre-March 2025   | `environmentId`   | raw SHA-256    |
+/// | March–Oct 2025   | `organizationId`  | raw SHA-256    |
+/// | Oct 2025+        | `organizationId`  | `fbk_` + bcrypt|
+///
+/// Returns the actual key string to use in `x-api-key` headers.
 ///
 /// Call this *after* the Formbricks app is healthy (migrations are done by then).
-async fn seed_formbricks_db(fb_pg_pool: &PgPool) {
-    // lookupHash  = hex(SHA-256(secret))
-    let lookup_hash: String = {
-        let bytes = Sha256::digest(API_KEY_SECRET.as_bytes());
-        bytes.iter().map(|b| format!("{:02x}", b)).collect()
+async fn seed_formbricks_db(fb_pg_pool: &PgPool) -> String {
+    // Probe which columns / tables are present in this image's schema.
+    let has_org_id    = column_exists(fb_pg_pool, "ApiKey", "organizationId").await;
+    let has_lookup_hash = column_exists(fb_pg_pool, "ApiKey", "lookupHash").await;
+    let has_org_access  = column_exists(fb_pg_pool, "ApiKey", "organizationAccess").await;
+    let has_apikey_env  = column_exists(fb_pg_pool, "ApiKeyEnvironment", "apiKeyId").await;
+
+    // Compute hashed key material for whichever format applies.
+    let (hashed_key, lookup_hash_opt, api_key) = if has_lookup_hash {
+        // v2: bcrypt hashedKey + SHA-256 lookupHash, key = fbk_<secret>
+        let lh = sha256_hex(V2_API_KEY_SECRET);
+        let hk = bcrypt::hash(V2_API_KEY_SECRET, 4).expect("bcrypt failed");
+        (hk, Some(lh), V2_API_KEY.to_string())
+    } else {
+        // legacy: SHA-256 stored directly as hashedKey, key = raw string
+        let hk = sha256_hex(LEGACY_API_KEY);
+        (hk, None, LEGACY_API_KEY.to_string())
     };
 
-    // hashedKey = bcrypt(secret, cost=4)  — cost 4 is minimum, fast enough for tests
-    let hashed_key = bcrypt::hash(API_KEY_SECRET, 4).expect("bcrypt failed");
-
     // Organization
-    sqlx::query(
-        r#"INSERT INTO "Organization" (id, name, created_at, updated_at)
-           VALUES ($1, 'Live Test Org', NOW(), NOW())"#,
-    )
-    .bind(ORG_ID)
-    .execute(fb_pg_pool)
-    .await
-    .expect("seed: Organization");
+    // The `billing` JSONB column exists in images built before the March 2026
+    // migration that moved billing to its own table.  Detect and handle both.
+    let has_billing_col: bool =
+        sqlx::query_scalar::<_, i64>(
+            r#"SELECT COUNT(*) FROM information_schema.columns
+               WHERE table_schema = 'public'
+                 AND table_name   = 'Organization'
+                 AND column_name  = 'billing'"#,
+        )
+        .fetch_one(fb_pg_pool)
+        .await
+        .unwrap()
+            > 0;
+
+    if has_billing_col {
+        sqlx::query(
+            r#"INSERT INTO "Organization" (id, name, created_at, updated_at, billing)
+               VALUES ($1, 'Live Test Org', NOW(), NOW(),
+                       '{"stripeCustomerId":null,"features":{"inAppSurvey":{"status":"inactive","unlimited":false},"linkSurvey":{"status":"inactive","unlimited":false},"userTargeting":{"status":"inactive","unlimited":false}}}'::jsonb)"#,
+        )
+        .bind(ORG_ID)
+        .execute(fb_pg_pool)
+        .await
+        .expect("seed: Organization (with billing)");
+    } else {
+        sqlx::query(
+            r#"INSERT INTO "Organization" (id, name, created_at, updated_at)
+               VALUES ($1, 'Live Test Org', NOW(), NOW())"#,
+        )
+        .bind(ORG_ID)
+        .execute(fb_pg_pool)
+        .await
+        .expect("seed: Organization");
+    }
 
     // Project  (Organization → Project → Environment chain required by FK)
+    // Only specify columns that have no DB-level default, letting PG use
+    // defaults for everything else (placement, overlay, branding flags, etc.)
+    // so the insert works across different deployed versions of Formbricks.
     sqlx::query(
-        r#"INSERT INTO "Project"
-             (id, name, "organizationId", created_at, updated_at,
-              styling, config, "recontactDays",
-              "linkSurveyBranding", "inAppSurveyBranding",
-              placement, "clickOutsideClose", overlay)
-           VALUES
-             ($1, 'Live Test Project', $2, NOW(), NOW(),
-              '{"allowStyleOverwrite":true}'::jsonb, '{}'::jsonb, 7,
-              true, true,
-              'bottomRight'::"WidgetPlacement", true, 'none'::"SurveyOverlay")"#,
+        r#"INSERT INTO "Project" (id, name, "organizationId", created_at, updated_at)
+           VALUES ($1, 'Live Test Project', $2, NOW(), NOW())"#,
     )
     .bind(PROJECT_ID)
     .bind(ORG_ID)
@@ -141,36 +203,73 @@ async fn seed_formbricks_db(fb_pg_pool: &PgPool) {
     .await
     .expect("seed: Membership");
 
-    // ApiKey
-    sqlx::query(
-        r#"INSERT INTO "ApiKey"
-             (id, label, "hashedKey", "lookupHash", "organizationId", created_at,
-              "organizationAccess")
-           VALUES
-             ($1, 'live-test-key', $2, $3, $4, NOW(),
-              '{"accessControl":{"read":true,"write":true}}'::jsonb)"#,
-    )
-    .bind(API_KEY_ID)
-    .bind(&hashed_key)
-    .bind(&lookup_hash)
-    .bind(ORG_ID)
-    .execute(fb_pg_pool)
-    .await
-    .expect("seed: ApiKey");
+    // ApiKey — build INSERT dynamically based on which columns exist.
+    // Three schema generations:
+    //   pre-March 2025 : "environmentId" FK directly on ApiKey, no ApiKeyEnvironment table
+    //   March–Oct 2025 : "organizationId" + ApiKeyEnvironment join table
+    //   Oct 2025+      : same + "lookupHash" / bcrypt hashedKey
+    if !has_org_id {
+        // Pre-March 2025: link key directly to the environment
+        sqlx::query(
+            r#"INSERT INTO "ApiKey" (id, label, "hashedKey", "environmentId")
+               VALUES ($1, 'live-test-key', $2, $3)"#,
+        )
+        .bind(API_KEY_ID)
+        .bind(&hashed_key)
+        .bind(ENV_ID)
+        .execute(fb_pg_pool)
+        .await
+        .expect("seed: ApiKey (pre-March 2025 schema)");
+    } else {
+        // March 2025+: link to organization; ApiKeyEnvironment join table grants env access
+        match (lookup_hash_opt.as_deref(), has_org_access) {
+            (Some(lh), true) => sqlx::query(
+                r#"INSERT INTO "ApiKey" (id, label, "hashedKey", "lookupHash", "organizationId", created_at, "organizationAccess")
+                   VALUES ($1, 'live-test-key', $2, $3, $4, NOW(), '{"accessControl":{"read":true,"write":true}}'::jsonb)"#,
+            )
+            .bind(API_KEY_ID).bind(&hashed_key).bind(lh).bind(ORG_ID),
 
-    // ApiKeyEnvironment  (grants 'manage' permission on our environment)
-    sqlx::query(
-        r#"INSERT INTO "ApiKeyEnvironment"
-             (id, created_at, updated_at, "apiKeyId", "environmentId", permission)
-           VALUES
-             ($1, NOW(), NOW(), $2, $3, 'manage'::"ApiKeyPermission")"#,
-    )
-    .bind(API_KEY_ENV_ID)
-    .bind(API_KEY_ID)
-    .bind(ENV_ID)
-    .execute(fb_pg_pool)
-    .await
-    .expect("seed: ApiKeyEnvironment");
+            (Some(lh), false) => sqlx::query(
+                r#"INSERT INTO "ApiKey" (id, label, "hashedKey", "lookupHash", "organizationId", created_at)
+                   VALUES ($1, 'live-test-key', $2, $3, $4, NOW())"#,
+            )
+            .bind(API_KEY_ID).bind(&hashed_key).bind(lh).bind(ORG_ID),
+
+            (None, true) => sqlx::query(
+                r#"INSERT INTO "ApiKey" (id, label, "hashedKey", "organizationId", created_at, "organizationAccess")
+                   VALUES ($1, 'live-test-key', $2, $3, NOW(), '{"accessControl":{"read":true,"write":true}}'::jsonb)"#,
+            )
+            .bind(API_KEY_ID).bind(&hashed_key).bind(ORG_ID),
+
+            (None, false) => sqlx::query(
+                r#"INSERT INTO "ApiKey" (id, label, "hashedKey", "organizationId", created_at)
+                   VALUES ($1, 'live-test-key', $2, $3, NOW())"#,
+            )
+            .bind(API_KEY_ID).bind(&hashed_key).bind(ORG_ID),
+        }
+        .execute(fb_pg_pool)
+        .await
+        .expect("seed: ApiKey");
+
+        // ApiKeyEnvironment grants 'manage' permission on our environment.
+        // Only present in the March 2025+ schema.
+        if has_apikey_env {
+            sqlx::query(
+                r#"INSERT INTO "ApiKeyEnvironment"
+                     (id, created_at, updated_at, "apiKeyId", "environmentId", permission)
+                   VALUES
+                     ($1, NOW(), NOW(), $2, $3, 'manage'::"ApiKeyPermission")"#,
+            )
+            .bind(API_KEY_ENV_ID)
+            .bind(API_KEY_ID)
+            .bind(ENV_ID)
+            .execute(fb_pg_pool)
+            .await
+            .expect("seed: ApiKeyEnvironment");
+        }
+    }
+
+    api_key
 }
 
 // ── Formbricks API helpers ────────────────────────────────────────────────────
@@ -179,6 +278,7 @@ async fn seed_formbricks_db(fb_pg_pool: &PgPool) {
 async fn create_survey(
     client: &Client,
     fb_base: &str,
+    api_key: &str,
     name: &str,
     question_ids: &[&str],
 ) -> String {
@@ -205,7 +305,7 @@ async fn create_survey(
 
     let res: Value = client
         .post(format!("{fb_base}/api/v1/management/surveys"))
-        .header("x-api-key", API_KEY)
+        .header("x-api-key", api_key)
         .json(&body)
         .send()
         .await
@@ -224,6 +324,7 @@ async fn create_survey(
 async fn create_webhook(
     client: &Client,
     fb_base: &str,
+    api_key: &str,
     webhook_url: &str,
     survey_ids: &[String],
 ) -> String {
@@ -238,7 +339,7 @@ async fn create_webhook(
 
     let res: Value = client
         .post(format!("{fb_base}/api/v1/webhooks"))
-        .header("x-api-key", API_KEY)
+        .header("x-api-key", api_key)
         .json(&body)
         .send()
         .await
@@ -247,10 +348,8 @@ async fn create_webhook(
         .await
         .expect("create_webhook json");
 
-    res["data"]["secret"]
-        .as_str()
-        .unwrap_or_else(|| panic!("create_webhook: no secret in response: {res}"))
-        .to_string()
+    // Older Formbricks versions (pre-March 2025) don't return a signing secret.
+    res["data"]["secret"].as_str().unwrap_or("").to_string()
 }
 
 // ── Workflow YAML ─────────────────────────────────────────────────────────────
@@ -405,6 +504,19 @@ async fn run_migrations(pool: &PgPool) {
 
 // ── Test ──────────────────────────────────────────────────────────────────────
 
+/// Ensures `formbricks/formbricks:latest` is cached locally for `linux/amd64`.
+///
+/// The official image has no ARM64 manifest, so on Apple Silicon we must pull
+/// the AMD64 image explicitly before testcontainers tries to start it.
+/// Docker Desktop will run it via Rosetta emulation.
+fn ensure_formbricks_image() {
+    let status = std::process::Command::new("docker")
+        .args(["pull", "--platform", "linux/amd64", "formbricks/formbricks:latest"])
+        .status()
+        .expect("failed to invoke docker pull");
+    assert!(status.success(), "docker pull formbricks/formbricks:latest failed");
+}
+
 /// Full live end-to-end test:
 ///
 ///   - Student submits a Formbricks survey → webhook fires → run created,
@@ -413,6 +525,11 @@ async fn run_migrations(pool: &PgPool) {
 ///     → run completed, `company-name` captured.
 #[tokio::test]
 async fn test_formbricks_live_workflow() {
+    // Pull the AMD64 image before testcontainers starts the container.
+    // The official Formbricks image has no ARM64 manifest; Docker Desktop
+    // will use Rosetta to run the cached AMD64 image.
+    ensure_formbricks_image();
+
     // ── Start supporting containers ───────────────────────────────────────
     // Container names become DNS hostnames on the shared user-defined bridge
     // network, so the Formbricks app can reach them by name.
@@ -488,7 +605,15 @@ async fn test_formbricks_live_workflow() {
         .await
         .unwrap();
 
-    let client = Client::new();
+    // Build a client that always sends X-Forwarded-Proto: https so that
+    // the Formbricks management API doesn't reject HTTP connections.
+    let mut default_headers = reqwest::header::HeaderMap::new();
+    default_headers.insert("X-Forwarded-Proto", "https".parse().unwrap());
+    let client = reqwest::Client::builder()
+        .default_headers(default_headers)
+        .build()
+        .unwrap();
+
     let fb_port = fb_app.get_host_port_ipv4(3000).await.unwrap();
     let fb_base = format!("http://127.0.0.1:{fb_port}");
 
@@ -506,21 +631,24 @@ async fn test_formbricks_live_workflow() {
 
     // ── Wait for Formbricks to finish booting and applying migrations ─────
     // /api/auth/csrf is a standard NextAuth endpoint that returns 200 once
-    // the Next.js server is up.
+    // the Next.js server is up.  Formbricks is a large Next.js app that also
+    // runs Prisma migrations on boot; allow up to 5 minutes (more under
+    // Rosetta emulation on Apple Silicon).
     wait_for_url(
         &client,
         &format!("{fb_base}/api/auth/csrf"),
-        120,
+        300,
     )
     .await;
 
     // ── Seed the Formbricks database ──────────────────────────────────────
-    seed_formbricks_db(&fb_pool).await;
+    let fb_api_key = seed_formbricks_db(&fb_pool).await;
 
     // ── Create surveys via the Formbricks management API ─────────────────
     let student_survey_id = create_survey(
         &client,
         &fb_base,
+        &fb_api_key,
         "Student Request (live test)",
         &["student_name", "student_email"],
     )
@@ -529,6 +657,7 @@ async fn test_formbricks_live_workflow() {
     let company_survey_id = create_survey(
         &client,
         &fb_base,
+        &fb_api_key,
         "Company Verification (live test)",
         &[RUN_ID_FIELD, "company_name"],
     )
@@ -548,6 +677,7 @@ async fn test_formbricks_live_workflow() {
     let webhook_secret = create_webhook(
         &client,
         &fb_base,
+        &fb_api_key,
         &webhook_url,
         &[student_survey_id.clone(), company_survey_id.clone()],
     )
@@ -591,7 +721,7 @@ async fn test_formbricks_live_workflow() {
                 tls: false,
             },
             formbricks: FormbricksConfig {
-                api_key: API_KEY.into(),
+                api_key: fb_api_key.clone(),
                 base_url: fb_base.clone(),
                 webhook_secret: webhook_secret.clone(),
             },

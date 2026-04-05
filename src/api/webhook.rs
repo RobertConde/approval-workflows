@@ -20,17 +20,20 @@ pub async fn handle(
     body: Bytes,
 ) -> Result<impl IntoResponse, AppError> {
     // --- Signature verification ---
-    let webhook_id = header_str(&headers, "webhook-id")?;
-    let webhook_timestamp = header_str(&headers, "webhook-timestamp")?;
-    let webhook_signature = header_str(&headers, "webhook-signature")?;
+    // Skip when webhook_secret is empty (older Formbricks that don't sign payloads).
+    if !state.config.formbricks.webhook_secret.is_empty() {
+        let webhook_id = header_str(&headers, "webhook-id")?;
+        let webhook_timestamp = header_str(&headers, "webhook-timestamp")?;
+        let webhook_signature = header_str(&headers, "webhook-signature")?;
 
-    verify_signature(
-        &state.config.formbricks.webhook_secret,
-        &webhook_id,
-        &webhook_timestamp,
-        &body,
-        &webhook_signature,
-    )?;
+        verify_signature(
+            &state.config.formbricks.webhook_secret,
+            &webhook_id,
+            &webhook_timestamp,
+            &body,
+            &webhook_signature,
+        )?;
+    }
 
     // --- Parse payload ---
     let payload: WebhookPayload = serde_json::from_slice(&body)?;
